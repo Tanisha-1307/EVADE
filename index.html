@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>EVADE — Cursor Tracking Game</title>
+<style>
+  :root{
+    --bg: #0a0e17;
+    --grid: #16213a;
+    --cyan: #4cd6ff;
+    --coral: #ff6b5e;
+    --violet: #8b7fff;
+    --ink: #eaeffa;
+    --dim: #5b6b8c;
+  }
+  html, body{
+    margin:0; padding:0; height:100%; overflow:hidden;
+    background: var(--bg);
+    font-family: 'Courier New', monospace;
+    cursor: none;
+  }
+  #wrap{ position:relative; width:100%; height:100vh; }
+  canvas{ display:block; width:100%; height:100%; }
+
+  #hud{
+    position:absolute; top:0; left:0; right:0;
+    display:flex; justify-content:space-between; align-items:flex-start;
+    padding:22px 28px; pointer-events:none;
+    font-family: 'Courier New', monospace;
+  }
+  .hud-block{ color:var(--ink); }
+  .hud-label{
+    font-size:11px; letter-spacing:3px; color:var(--dim); margin-bottom:4px;
+  }
+  .hud-value{
+    font-size:28px; font-weight:bold; color:var(--cyan);
+    text-shadow: 0 0 12px rgba(76,214,255,0.5);
+    letter-spacing:1px;
+  }
+  .hud-value.best{ color:var(--violet); text-shadow:0 0 12px rgba(139,127,255,0.5); }
+
+  #title{
+    position:absolute; top:22px; left:50%; transform:translateX(-50%);
+    text-align:center; pointer-events:none;
+  }
+  #title .t1{
+    font-size:13px; letter-spacing:8px; color:var(--dim);
+  }
+  #title .t2{
+    font-size:20px; letter-spacing:6px; color:var(--ink); font-weight:bold;
+  }
+
+  #overlay{
+    position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+    flex-direction:column; text-align:center;
+    background: radial-gradient(circle at center, rgba(10,14,23,0.55) 0%, rgba(10,14,23,0.92) 70%);
+    transition: opacity 0.4s ease;
+  }
+  #overlay.hidden{ opacity:0; pointer-events:none; }
+  #overlay h1{
+    font-size:42px; letter-spacing:6px; color:var(--ink); margin:0 0 6px 0;
+  }
+  #overlay .sub{
+    font-size:14px; letter-spacing:2px; color:var(--dim); margin-bottom:28px; max-width:420px;
+  }
+  #overlay .accent{ color:var(--coral); }
+  #startBtn{
+    pointer-events:auto;
+    background: transparent;
+    border: 2px solid var(--cyan);
+    color: var(--cyan);
+    font-family:'Courier New', monospace;
+    font-size:16px; letter-spacing:4px; font-weight:bold;
+    padding:14px 38px;
+    cursor:pointer;
+    box-shadow: 0 0 20px rgba(76,214,255,0.25) inset;
+    transition: all 0.15s ease;
+  }
+  #startBtn:hover{
+    background: var(--cyan); color: var(--bg);
+    box-shadow: 0 0 30px rgba(76,214,255,0.6);
+  }
+  #finalStats{ margin-top:22px; color:var(--dim); font-size:13px; letter-spacing:2px; min-height:20px; }
+  #finalStats span{ color:var(--coral); font-weight:bold; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="c"></canvas>
+
+  <div id="title">
+    <div class="t1">SIGNAL EVASION PROTOCOL</div>
+    <div class="t2">E V A D E</div>
+  </div>
+
+  <div id="hud">
+    <div class="hud-block">
+      <div class="hud-label">TIME SURVIVED</div>
+      <div class="hud-value" id="timeVal">0.0s</div>
+    </div>
+    <div class="hud-block" style="text-align:right;">
+      <div class="hud-label">BEST</div>
+      <div class="hud-value best" id="bestVal">0.0s</div>
+    </div>
+  </div>
+
+  <div id="overlay">
+    <h1>E V A D E</h1>
+    <div class="sub">A hostile signal is tracking your cursor. Keep moving — if it closes the distance to zero, contact is lost. It gets faster the longer you survive.</div>
+    <button id="startBtn">◉ BEGIN TRACKING</button>
+    <div id="finalStats"></div>
+  </div>
+</div>
+
+<script>
+(function(){
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  const overlay = document.getElementById('overlay');
+  const startBtn = document.getElementById('startBtn');
+  const timeVal = document.getElementById('timeVal');
+  const bestVal = document.getElementById('bestVal');
+  const finalStats = document.getElementById('finalStats');
+
+  let W, H, DPR;
+  function resize(){
+    DPR = window.devicePixelRatio || 1;
+    W = window.innerWidth; H = window.innerHeight;
+    canvas.width = W * DPR; canvas.height = H * DPR;
+    canvas.style.width = W+'px'; canvas.style.height = H+'px';
+    ctx.setTransform(DPR,0,0,DPR,0,0);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  let mouse = { x: W/2, y: H/2 };
+  let hasMouse = false;
+  window.addEventListener('mousemove', e=>{
+    mouse.x = e.clientX; mouse.y = e.clientY; hasMouse = true;
+  });
+  window.addEventListener('touchmove', e=>{
+    if(e.touches[0]){ mouse.x = e.touches[0].clientX; mouse.y = e.touches[0].clientY; hasMouse = true; }
+  }, {passive:true});
+
+  let best = 0;
+  try { best = parseFloat(localStorage.getItem('evade_best')) || 0; } catch(e){ best = 0; }
+  bestVal.textContent = best.toFixed(1) + 's';
+
+  let running = false;
+  let startTime = 0;
+  let elapsed = 0;
+  let sweepAngle = 0;
+
+  let chaser = { x:0, y:0, trail:[] };
+  let cursorTrail = [];
+
+  const BASE_SPEED = 2.6;
+  const MAX_SPEED = 7.2;
+  const RAMP_TIME = 45; // seconds to reach max speed
+  const CATCH_RADIUS = 20;
+
+  function speedAt(t){
+    const f = Math.min(t / RAMP_TIME, 1);
+    return BASE_SPEED + (MAX_SPEED - BASE_SPEED) * f;
+  }
+
+  function resetChaser(){
+    // spawn far from cursor, from a random edge
+    const edge = Math.floor(Math.random()*4);
+    if(edge===0){ chaser.x = 0; chaser.y = Math.random()*H; }
+    else if(edge===1){ chaser.x = W; chaser.y = Math.random()*H; }
+    else if(edge===2){ chaser.x = Math.random()*W; chaser.y = 0; }
+    else { chaser.x = Math.random()*W; chaser.y = H; }
+    chaser.trail = [];
+  }
+
+  function startGame(){
+    resetChaser();
+    startTime = performance.now();
+    elapsed = 0;
+    running = true;
+    cursorTrail = [];
+    overlay.classList.add('hidden');
+    finalStats.textContent = '';
+    requestAnimationFrame(loop);
+  }
+
+  function endGame(){
+    running = false;
+    const finalTime = elapsed;
+    let isNew = false;
+    if(finalTime > best){
+      best = finalTime;
+      isNew = true;
+      try { localStorage.setItem('evade_best', best.toFixed(2)); } catch(e){}
+      bestVal.textContent = best.toFixed(1)+'s';
+    }
+    finalStats.innerHTML = isNew
+      ? 'NEW BEST — SURVIVED <span>'+finalTime.toFixed(1)+'s</span>'
+      : 'SIGNAL LOST AT <span>'+finalTime.toFixed(1)+'s</span>';
+    overlay.querySelector('h1').textContent = 'CONTACT LOST';
+    overlay.querySelector('.sub').innerHTML = 'The signal closed in. Distance held: <span class="accent">0.0</span>';
+    startBtn.textContent = '◉ RETRY';
+    overlay.classList.remove('hidden');
+  }
+
+  startBtn.addEventListener('click', ()=>{
+    overlay.querySelector('h1').textContent = 'E V A D E';
+    overlay.querySelector('.sub').textContent = 'A hostile signal is tracking your cursor. Keep moving — if it closes the distance to zero, contact is lost. It gets faster the longer you survive.';
+    startGame();
+  });
+
+  function drawGrid(t){
+    ctx.strokeStyle = 'rgba(22,33,58,0.9)';
+    ctx.lineWidth = 1;
+    const spacing = 48;
+    const offset = (t*0.01) % spacing;
+    for(let x = -spacing+offset; x < W; x += spacing){
+      ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,H); ctx.stroke();
+    }
+    for(let y = -spacing+offset; y < H; y += spacing){
+      ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke();
+    }
+  }
+
+  function drawRadarSweep(cx, cy, radius, angle){
+    const grad = ctx.createConicGradient ? null : null;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(angle);
+    const g = ctx.createLinearGradient(0,0,radius,0);
+    g.addColorStop(0, 'rgba(76,214,255,0.28)');
+    g.addColorStop(1, 'rgba(76,214,255,0)');
+    ctx.beginPath();
+    ctx.moveTo(0,0);
+    ctx.arc(0,0,radius, -0.35, 0.35);
+    ctx.closePath();
+    ctx.fillStyle = g;
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function loop(now){
+    if(!running) return;
+    elapsed = (now - startTime)/1000;
+    timeVal.textContent = elapsed.toFixed(1)+'s';
+    sweepAngle += 0.03;
+
+    ctx.clearRect(0,0,W,H);
+    drawGrid(now);
+
+    // proximity ring danger tint
+    const dx = mouse.x - chaser.x, dy = mouse.y - chaser.y;
+    const dist = Math.sqrt(dx*dx+dy*dy);
+    const dangerRadius = 260;
+    const proximity = Math.max(0, 1 - dist/dangerRadius);
+
+    if(proximity > 0){
+      const vg = ctx.createRadialGradient(mouse.x, mouse.y, 0, mouse.x, mouse.y, dangerRadius);
+      vg.addColorStop(0, 'rgba(255,107,94,'+(proximity*0.22).toFixed(3)+')');
+      vg.addColorStop(1, 'rgba(255,107,94,0)');
+      ctx.fillStyle = vg;
+      ctx.fillRect(0,0,W,H);
+    }
+
+    // move chaser toward cursor
+    const spd = speedAt(elapsed);
+    if(dist > 0.01){
+      chaser.x += (dx/dist) * spd;
+      chaser.y += (dy/dist) * spd;
+    }
+    chaser.trail.push({x:chaser.x, y:chaser.y});
+    if(chaser.trail.length > 18) chaser.trail.shift();
+
+    cursorTrail.push({x:mouse.x, y:mouse.y});
+    if(cursorTrail.length > 14) cursorTrail.shift();
+
+    // draw cursor trail (cyan)
+    for(let i=0;i<cursorTrail.length;i++){
+      const p = cursorTrail[i];
+      const a = (i/cursorTrail.length) * 0.5;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 3 + i*0.3, 0, Math.PI*2);
+      ctx.fillStyle = 'rgba(76,214,255,'+a.toFixed(3)+')';
+      ctx.fill();
+    }
+
+    // draw chaser trail (coral)
+    for(let i=0;i<chaser.trail.length;i++){
+      const p = chaser.trail[i];
+      const a = (i/chaser.trail.length) * 0.45;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 4 + i*0.4, 0, Math.PI*2);
+      ctx.fillStyle = 'rgba(255,107,94,'+a.toFixed(3)+')';
+      ctx.fill();
+    }
+
+    // radar sweep centered on cursor
+    drawRadarSweep(mouse.x, mouse.y, 220, sweepAngle);
+
+    // cursor node
+    ctx.beginPath();
+    ctx.arc(mouse.x, mouse.y, 9, 0, Math.PI*2);
+    ctx.strokeStyle = 'var(--cyan)';
+    ctx.strokeStyle = '#4cd6ff';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(mouse.x, mouse.y, 3.5, 0, Math.PI*2);
+    ctx.fillStyle = '#4cd6ff';
+    ctx.shadowColor = '#4cd6ff';
+    ctx.shadowBlur = 14;
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    // chaser node (glowing hostile blip)
+    ctx.beginPath();
+    ctx.arc(chaser.x, chaser.y, 11, 0, Math.PI*2);
+    ctx.fillStyle = '#ff6b5e';
+    ctx.shadowColor = '#ff6b5e';
+    ctx.shadowBlur = 20;
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.beginPath();
+    ctx.arc(chaser.x, chaser.y, 16, 0, Math.PI*2);
+    ctx.strokeStyle = 'rgba(255,107,94,0.5)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // speed readout, bottom left, subtle
+    ctx.fillStyle = 'rgba(91,107,140,0.9)';
+    ctx.font = '11px Courier New';
+    ctx.fillText('SIGNAL VELOCITY  '+spd.toFixed(2)+' u/f', 26, H-24);
+    ctx.fillText('PROXIMITY  '+(dist|0)+'px', 26, H-8);
+
+    if(dist < CATCH_RADIUS){
+      endGame();
+      return;
+    }
+
+    requestAnimationFrame(loop);
+  }
+
+  // idle background animation before game starts
+  let idleAngle = 0;
+  function idleLoop(now){
+    if(running) return;
+    ctx.clearRect(0,0,W,H);
+    drawGrid(now);
+    idleAngle += 0.01;
+    const cx = W/2, cy = H/2;
+    drawRadarSweep(cx, cy, 300, idleAngle);
+    ctx.beginPath();
+    ctx.arc(cx, cy, 3, 0, Math.PI*2);
+    ctx.fillStyle = 'rgba(76,214,255,0.4)';
+    ctx.fill();
+    requestAnimationFrame(idleLoop);
+  }
+  requestAnimationFrame(idleLoop);
+
+})();
+</script>
+</body>
+</html>
